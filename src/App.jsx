@@ -27,7 +27,7 @@ import {
 const API_BASE_URL = 'https://sladkiy-mir-backend.onrender.com/api/v1';
 const DJANGO_SERVER_URL = 'https://sladkiy-mir-backend.onrender.com';
 // Имя вашего Telegram-бота (без символа @)
-const TELEGRAM_BOT_USERNAME = 'SladkiyMirTashkentBot';
+const TELEGRAM_BOT_USERNAME = 'sladkiy_miruz_bot';
 // PIN-код для передачи в заголовке API при управлении товарами
 const ADMIN_PIN = '2026';
 
