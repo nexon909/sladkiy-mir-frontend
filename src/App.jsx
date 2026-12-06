@@ -1,41 +1,40 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   ShoppingBag, 
-  MapPin, 
-  Phone, 
-  User, 
-  CheckCircle2, 
+  Heart, 
+  Star, 
   Plus, 
-  Minus,
-  Search, 
+  Trash2, 
+  Store, 
+  Clock, 
+  RefreshCw, 
+  AlertCircle, 
   X, 
   LogIn, 
-  Star, 
+  History, 
+  Cake, 
+  ExternalLink, 
+  CheckCircle2,
+  Lock,
+  UserPlus,
+  Send,
+  Search,
   ShieldCheck,
-  Heart,
-  Truck,
-  Trash2,
-  Clock,
-  Store,
-  Wifi,
-  WifiOff,
-  RefreshCw,
-  AlertCircle,
-  Calendar,
-  Tag,
-  Sparkles,
-  Cake,
-  History,
-  ChevronRight,
-  Gift,
-  Check,
-  ExternalLink,
-  Navigation
+  ImagePlus
 } from 'lucide-react';
 
-// URL вашего запущенного Django REST API
+// URL запущенного Django REST API на Render
 const API_BASE_URL = 'https://sladkiy-mir-backend.onrender.com/api/v1';
 const DJANGO_SERVER_URL = 'https://sladkiy-mir-backend.onrender.com';
+// Имя вашего Telegram-бота (без символа @)
+const TELEGRAM_BOT_USERNAME = 'SladkiyMirTashkentBot';
+// PIN-код для передачи в заголовке API при управлении товарами
+const ADMIN_PIN = '2026';
+
+// Список учётных записей администраторов (вход через обычную кнопку «Войти»)
+const ADMIN_ACCOUNTS = [
+  { phone: '+998901234567', password: 'admin2026', name: 'Администратор' }
+];
 
 // Вспомогательная функция для формирования корректного URL картинки
 const getImageUrl = (imagePath) => {
@@ -230,6 +229,7 @@ export default function App() {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
 
   // Состояние интеграции с Django
   const [isBackendConnected, setIsBackendConnected] = useState(false);
@@ -238,24 +238,45 @@ export default function App() {
   const [products, setProducts] = useState(INITIAL_DEMO_PRODUCTS);
   const [errorMessage, setErrorMessage] = useState(null);
 
-  // Состояние пользователя
-  const [user, setUser] = useState(() => {
+  // Локальная база зарегистрированных аккаунтов
+  const [registeredAccounts, setRegisteredAccounts] = useState(() => {
     try {
-      const savedUser = localStorage.getItem('sladkiy_mir_user');
-      return savedUser ? JSON.parse(savedUser) : { isLoggedIn: false, name: '', phone: '', telegram: '' };
+      const savedAccounts = localStorage.getItem('sladkiy_mir_accounts');
+      return savedAccounts ? JSON.parse(savedAccounts) : [];
     } catch {
-      return { isLoggedIn: false, name: '', phone: '', telegram: '' };
+      return [];
     }
   });
 
+  // Состояние текущего пользователя
+  const [user, setUser] = useState(() => {
+    try {
+      const savedUser = localStorage.getItem('sladkiy_mir_user');
+      return savedUser ? JSON.parse(savedUser) : { isLoggedIn: false, name: '', phone: '', telegram: '', telegramChatId: '' };
+    } catch {
+      return { isLoggedIn: false, name: '', phone: '', telegram: '', telegramChatId: '' };
+    }
+  });
+
+  // Модалка авторизации / регистрации
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authForm, setAuthForm] = useState({ name: '', phone: '+998', telegram: '@' });
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
+  const [authError, setAuthError] = useState('');
+  const [loginForm, setLoginForm] = useState({ phone: '+998', password: '' });
+  const [registerForm, setRegisterForm] = useState({
+    name: '',
+    phone: '+998',
+    telegram: '@',
+    password: '',
+    confirmPassword: ''
+  });
 
   // Форма заказа
   const [orderForm, setOrderForm] = useState({
     name: '',
     phone: '+998',
     telegram: '@',
+    telegramChatId: '',
     address: 'г. Ташкент, ул. Айбек 49',
     deliveryDate: new Date().toISOString().split('T')[0],
     deliverySlot: '12:00 - 15:00',
@@ -266,6 +287,29 @@ export default function App() {
 
   const [orderSuccess, setOrderSuccess] = useState(null);
   const [isSendingOrder, setIsSendingOrder] = useState(false);
+  const [statusToast, setStatusToast] = useState(null);
+
+  // Режим администратора (определяется автоматически по номеру телефона аккаунта)
+  const [isAdmin, setIsAdmin] = useState(() => {
+    try {
+      const savedUser = localStorage.getItem('sladkiy_mir_user');
+      if (!savedUser) return false;
+      const parsed = JSON.parse(savedUser);
+      return Boolean(parsed?.isLoggedIn && parsed?.isAdmin);
+    } catch {
+      return false;
+    }
+  });
+  const [isAddProductOpen, setIsAddProductOpen] = useState(false);
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
+  const [newProductForm, setNewProductForm] = useState({
+    name: '',
+    category_slug: 'cakes',
+    price: '',
+    weight: '1.0 кг',
+    description: '',
+    imageFile: null
+  });
 
   // Рефы для интерактивных карт
   const checkoutMapRef = useRef(null);
@@ -283,6 +327,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('sladkiy_mir_orders', JSON.stringify(orderHistory));
   }, [orderHistory]);
+
+  useEffect(() => {
+    localStorage.setItem('sladkiy_mir_accounts', JSON.stringify(registeredAccounts));
+  }, [registeredAccounts]);
 
   useEffect(() => {
     if (user.isLoggedIn) {
@@ -318,9 +366,8 @@ export default function App() {
       } else {
         throw new Error(`Статус API: ${prodResponse.status}`);
       }
-    } catch (err) {
+    } catch {
       setIsBackendConnected(false);
-      // При отсутствии ответа сервера используем демо-данные
       setProducts(INITIAL_DEMO_PRODUCTS.filter(p => p.category_slug === selectedCategory));
     } finally {
       setIsLoadingProducts(false);
@@ -330,6 +377,54 @@ export default function App() {
   useEffect(() => {
     fetchProductsFromBackend();
   }, [fetchProductsFromBackend]);
+
+  // Живая проверка статусов активных заказов с Django API каждые 5 секунд
+  useEffect(() => {
+    const activeOrders = orderHistory.filter(
+      ord => ord.serverId && !['COMPLETED', 'CANCELLED'].includes(ord.statusCode)
+    );
+    if (activeOrders.length === 0) return;
+
+    const pollStatuses = async () => {
+      for (const ord of activeOrders) {
+        try {
+          const res = await fetch(`${API_BASE_URL}/orders/${ord.serverId}/`);
+          if (!res.ok) continue;
+          const freshData = await res.json();
+
+          if (freshData.status && freshData.status !== ord.statusCode) {
+            const newStatusLabel = freshData.status_display || freshData.status;
+            const cancelReason = freshData.cancel_reason || '';
+
+            setOrderHistory(prev =>
+              prev.map(item =>
+                item.serverId === ord.serverId
+                  ? {
+                      ...item,
+                      statusCode: freshData.status,
+                      status: newStatusLabel,
+                      cancelReason
+                    }
+                  : item
+              )
+            );
+
+            setStatusToast({
+              orderId: ord.id,
+              statusCode: freshData.status,
+              statusLabel: newStatusLabel,
+              cancelReason
+            });
+          }
+        } catch {
+          // Игнорируем временные сетевые ошибки опроса
+        }
+      }
+    };
+
+    const intervalId = setInterval(pollStatuses, 5000);
+    return () => clearInterval(intervalId);
+  }, [orderHistory]);
 
   useEffect(() => {
     if (!window.ymaps && !document.getElementById('yandex-maps-js-cdn')) {
@@ -347,7 +442,8 @@ export default function App() {
         ...prev,
         name: user.name || prev.name,
         phone: user.phone || prev.phone,
-        telegram: user.telegram || prev.telegram
+        telegram: user.telegram || prev.telegram,
+        telegramChatId: user.telegramChatId || prev.telegramChatId
       }));
     }
   }, [user]);
@@ -439,6 +535,191 @@ export default function App() {
     }
   }, [activeTab]);
 
+  // Нормализация номера телефона для сравнения при входе
+  const normalizePhone = (rawPhone) => rawPhone.replace(/[^\d+]/g, '').trim();
+
+  // Обработка регистрации нового аккаунта
+  const handleRegisterSubmit = (e) => {
+    e.preventDefault();
+    setAuthError('');
+
+    const cleanPhone = normalizePhone(registerForm.phone);
+    if (!registerForm.name.trim()) {
+      setAuthError('Укажите ваше имя');
+      return;
+    }
+    if (cleanPhone.length < 9) {
+      setAuthError('Введите корректный номер телефона');
+      return;
+    }
+    if (registerForm.password.length < 4) {
+      setAuthError('Пароль должен содержать минимум 4 символа');
+      return;
+    }
+    if (registerForm.password !== registerForm.confirmPassword) {
+      setAuthError('Пароли не совпадают');
+      return;
+    }
+
+    const isReservedAdmin = ADMIN_ACCOUNTS.some(acc => normalizePhone(acc.phone) === cleanPhone);
+    const alreadyExists = registeredAccounts.some(acc => normalizePhone(acc.phone) === cleanPhone);
+    if (alreadyExists || isReservedAdmin) {
+      setAuthError('Аккаунт с таким номером уже существует. Перейдите во вкладку «Войти».');
+      return;
+    }
+
+    const newAccount = {
+      name: registerForm.name.trim(),
+      phone: cleanPhone,
+      telegram: registerForm.telegram.trim() || '@',
+      password: registerForm.password,
+      telegramChatId: ''
+    };
+
+    setRegisteredAccounts(prev => [...prev, newAccount]);
+    setIsAdmin(false);
+    setUser({
+      isLoggedIn: true,
+      isAdmin: false,
+      name: newAccount.name,
+      phone: newAccount.phone,
+      telegram: newAccount.telegram,
+      telegramChatId: ''
+    });
+    setIsAuthModalOpen(false);
+    setRegisterForm({ name: '', phone: '+998', telegram: '@', password: '', confirmPassword: '' });
+  };
+
+  // Обработка входа в существующий аккаунт (включая администраторов)
+  const handleLoginSubmit = (e) => {
+    e.preventDefault();
+    setAuthError('');
+
+    const cleanPhone = normalizePhone(loginForm.phone);
+
+    // 1. Сначала проверяем, не входит ли администратор
+    const adminMatch = ADMIN_ACCOUNTS.find(acc => normalizePhone(acc.phone) === cleanPhone);
+    if (adminMatch) {
+      if (adminMatch.password !== loginForm.password) {
+        setAuthError('Неверный пароль администратора.');
+        return;
+      }
+      setIsAdmin(true);
+      setUser({
+        isLoggedIn: true,
+        isAdmin: true,
+        name: adminMatch.name,
+        phone: cleanPhone,
+        telegram: '@',
+        telegramChatId: ''
+      });
+      setIsAuthModalOpen(false);
+      setLoginForm({ phone: '+998', password: '' });
+      return;
+    }
+
+    // 2. Обычный покупатель
+    const foundAccount = registeredAccounts.find(acc => normalizePhone(acc.phone) === cleanPhone);
+
+    if (!foundAccount) {
+      setAuthError('Аккаунт не найден. Нажмите «Создать аккаунт» выше.');
+      return;
+    }
+
+    if (foundAccount.password !== loginForm.password) {
+      setAuthError('Неверный пароль. Попробуйте ещё раз.');
+      return;
+    }
+
+    setIsAdmin(false);
+    setUser({
+      isLoggedIn: true,
+      isAdmin: false,
+      name: foundAccount.name,
+      phone: foundAccount.phone,
+      telegram: foundAccount.telegram || '@',
+      telegramChatId: foundAccount.telegramChatId || ''
+    });
+    setIsAuthModalOpen(false);
+    setLoginForm({ phone: '+998', password: '' });
+  };
+
+  // Заказы текущего авторизованного пользователя
+  const visibleOrderHistory = user.isLoggedIn
+    ? orderHistory.filter(ord => !ord.ownerPhone || normalizePhone(ord.ownerPhone) === normalizePhone(user.phone))
+    : orderHistory;
+
+  // Очистка истории заказов
+  const handleClearOrderHistory = () => {
+    if (user.isLoggedIn) {
+      setOrderHistory(prev => prev.filter(ord => ord.ownerPhone && normalizePhone(ord.ownerPhone) !== normalizePhone(user.phone)));
+    } else {
+      setOrderHistory([]);
+    }
+    setConfirmClearHistory(false);
+  };
+
+  // Добавление нового десерта с сайта
+  const handleCreateProduct = async (e) => {
+    e.preventDefault();
+    if (!newProductForm.name.trim() || !newProductForm.price) return;
+
+    setIsSavingProduct(true);
+    try {
+      const formData = new FormData();
+      formData.append('name', newProductForm.name.trim());
+      formData.append('category_slug', newProductForm.category_slug);
+      formData.append('price', newProductForm.price);
+      formData.append('weight', newProductForm.weight || '1.0 кг');
+      formData.append('description', newProductForm.description || 'Свежий десерт кондитерской «Сладкий Мир»');
+      formData.append('rating', '5.0');
+      formData.append('is_available', 'true');
+      formData.append('admin_pin', ADMIN_PIN);
+      if (newProductForm.imageFile) {
+        formData.append('image', newProductForm.imageFile);
+      }
+
+      const res = await fetch(`${API_BASE_URL}/products/manage/`, {
+        method: 'POST',
+        body: formData
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || JSON.stringify(errData) || `Ошибка сервера (${res.status})`);
+      }
+
+      setIsAddProductOpen(false);
+      setNewProductForm({
+        name: '',
+        category_slug: selectedCategory,
+        price: '',
+        weight: '1.0 кг',
+        description: '',
+        imageFile: null
+      });
+      await fetchProductsFromBackend();
+    } catch (err) {
+      setErrorMessage(err.message);
+    } finally {
+      setIsSavingProduct(false);
+    }
+  };
+
+  // Удаление товара администратором
+  const handleDeleteProduct = async (productId) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/products/manage/${productId}/?admin_pin=${ADMIN_PIN}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        setProducts(prev => prev.filter(p => p.id !== productId));
+      }
+    } catch (err) {
+      console.error('Ошибка удаления товара:', err);
+    }
+  };
+
   const toggleFavorite = (productId) => {
     setFavorites(prev => 
       prev.includes(productId) ? prev.filter(id => id !== productId) : [...prev, productId]
@@ -485,6 +766,8 @@ export default function App() {
     e.preventDefault();
     if (!user.isLoggedIn) {
       setIsCheckoutOpen(false);
+      setAuthMode('login');
+      setAuthError('');
       setIsAuthModalOpen(true);
       return;
     }
@@ -493,11 +776,24 @@ export default function App() {
     setErrorMessage(null);
 
     const finalAmount = getTotalCartPrice();
+    const cleanChatId = (orderForm.telegramChatId || '').trim();
+
+    if (cleanChatId) {
+      setUser(prev => ({ ...prev, telegramChatId: cleanChatId }));
+      setRegisteredAccounts(prev =>
+        prev.map(acc =>
+          normalizePhone(acc.phone) === normalizePhone(user.phone)
+            ? { ...acc, telegramChatId: cleanChatId }
+            : acc
+        )
+      );
+    }
 
     const payload = {
       customer_name: orderForm.name || user.name || 'Клиент',
       phone: orderForm.phone,
       telegram: orderForm.telegram,
+      telegram_chat_id: cleanChatId || null,
       address: orderForm.address,
       delivery_date: orderForm.deliveryDate,
       delivery_slot: orderForm.deliverySlot,
@@ -514,8 +810,8 @@ export default function App() {
 
     try {
       let createdOrder;
-      
-      if (isBackendConnected) {
+
+      try {
         const response = await fetch(`${API_BASE_URL}/orders/`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -526,15 +822,21 @@ export default function App() {
           throw new Error(`Не удалось сохранить заказ (${response.status})`);
         }
         createdOrder = await response.json();
-      } else {
+        setIsBackendConnected(true);
+      } catch (networkErr) {
+        if (isBackendConnected) throw networkErr;
         await new Promise(res => setTimeout(res, 600));
-        createdOrder = { id: Math.floor(1000 + Math.random() * 9000) };
+        createdOrder = { id: Math.floor(1000 + Math.random() * 9000), localOnly: true };
       }
 
       const orderRecord = {
         id: createdOrder.id,
+        serverId: createdOrder.localOnly ? null : createdOrder.id,
+        ownerPhone: user.phone,
         date: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }),
-        status: 'Готовится',
+        statusCode: 'NEW',
+        status: 'Новый (Ожидает подтверждения)',
+        cancelReason: '',
         totalAmount: finalAmount,
         items: cart.map(item => ({ product_name: item.name, price: item.price, quantity: item.qty })),
         address: payload.address,
@@ -555,7 +857,7 @@ export default function App() {
         deliverySlot: `${payload.delivery_date} (${payload.delivery_slot})`,
         googleMapsUrl,
         yandexMapsUrl,
-        sentToDjango: isBackendConnected
+        sentToDjango: !createdOrder.localOnly
       });
 
       setCart([]);
@@ -575,9 +877,54 @@ export default function App() {
     return matchesCat && matchesSearch && matchesFav;
   });
 
+  const getStatusBadgeStyle = (code) => {
+    switch (code) {
+      case 'PROCESSING':
+        return 'bg-sky-100 text-sky-800 border-sky-300';
+      case 'DELIVERING':
+        return 'bg-indigo-100 text-indigo-800 border-indigo-300';
+      case 'COMPLETED':
+        return 'bg-emerald-100 text-emerald-800 border-emerald-300';
+      case 'CANCELLED':
+        return 'bg-rose-100 text-rose-800 border-rose-300';
+      default:
+        return 'bg-amber-100 text-amber-800 border-amber-300';
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#FAF5EF] text-[#332219] font-sans flex flex-col max-w-full overflow-x-hidden">
       
+      {/* ЖИВОЕ УВЕДОМЛЕНИЕ ОБ ИЗМЕНЕНИИ СТАТУСА ЗАКАЗА */}
+      {statusToast && (
+        <div className="fixed bottom-5 right-5 z-50 max-w-sm w-full bg-white border-2 border-[#C88E53] rounded-2xl shadow-2xl p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FAF5EF] text-[#5C2C1D] border border-[#E5D7C8] mb-1">
+                Обновление по заказу №{statusToast.orderId}
+              </span>
+              <h4 className="text-sm font-bold text-[#5C2C1D]">
+                Статус: {statusToast.statusLabel}
+              </h4>
+              {statusToast.cancelReason && (
+                <p className="text-xs text-rose-600 mt-1 font-medium">
+                  Причина: {statusToast.cancelReason}
+                </p>
+              )}
+            </div>
+            <button onClick={() => setStatusToast(null)} className="text-slate-400 hover:text-slate-600 p-1">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <button
+            onClick={() => { setStatusToast(null); setIsHistoryOpen(true); }}
+            className="mt-2.5 w-full py-1.5 bg-[#5C2C1D] text-white text-xs font-bold rounded-xl hover:bg-[#4A2318] transition"
+          >
+            Открыть историю заказов
+          </button>
+        </div>
+      )}
+
       {/* HEADER */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E5D7C8] shadow-sm">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2">
@@ -622,19 +969,31 @@ export default function App() {
           </nav>
 
           <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
-            {/* Статус связи с бэкендом */}
-            
+            {/* Кнопка добавления товара для администратора */}
+            {isAdmin && (
+              <button
+                onClick={() => {
+                  setErrorMessage(null);
+                  setNewProductForm(prev => ({ ...prev, category_slug: selectedCategory }));
+                  setIsAddProductOpen(true);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center space-x-1 shadow-sm transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Товар</span>
+              </button>
+            )}
 
             {/* История Заказов */}
             <button
-              onClick={() => setIsHistoryOpen(true)}
+              onClick={() => { setConfirmClearHistory(false); setIsHistoryOpen(true); }}
               title="Мои заказы"
               className="p-1.5 sm:p-2 rounded-lg bg-[#F5EBE1] hover:bg-[#E5D7C8] text-[#5C2C1D] transition-colors border border-[#E5D7C8] relative"
             >
               <History className="w-4 h-4 text-[#5C2C1D]" />
-              {orderHistory.length > 0 && (
+              {visibleOrderHistory.length > 0 && (
                 <span className="absolute -top-1 -right-1 bg-[#C88E53] text-white text-[9px] font-extrabold w-3.5 h-3.5 rounded-full flex items-center justify-center">
-                  {orderHistory.length}
+                  {visibleOrderHistory.length}
                 </span>
               )}
             </button>
@@ -642,11 +1001,14 @@ export default function App() {
             {user.isLoggedIn ? (
               <div className="flex items-center space-x-1.5 bg-[#F5EBE1] border border-[#E5D7C8] px-2 py-1 rounded-lg">
                 <div className="w-5 h-5 bg-[#5C2C1D] text-[#C88E53] rounded-full flex items-center justify-center font-bold text-[10px] shrink-0">
-                  {user.name.charAt(0)}
+                  {user.name.charAt(0).toUpperCase()}
                 </div>
                 <span className="text-xs font-bold text-[#5C2C1D] hidden sm:inline truncate max-w-[80px]">{user.name}</span>
                 <button 
-                  onClick={() => setUser({ isLoggedIn: false, name: '', phone: '', telegram: '' })} 
+                  onClick={() => {
+                    setIsAdmin(false);
+                    setUser({ isLoggedIn: false, isAdmin: false, name: '', phone: '', telegram: '', telegramChatId: '' });
+                  }} 
                   className="text-[10px] font-semibold text-rose-600 hover:underline pl-1 shrink-0"
                 >
                   Выход
@@ -654,7 +1016,7 @@ export default function App() {
               </div>
             ) : (
               <button
-                onClick={() => setIsAuthModalOpen(true)}
+                onClick={() => { setAuthMode('login'); setAuthError(''); setIsAuthModalOpen(true); }}
                 className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-[#F5EBE1] hover:bg-[#E5D7C8] text-[#5C2C1D] font-bold text-xs flex items-center space-x-1 transition-colors border border-[#E5D7C8]"
               >
                 <LogIn className="w-3.5 h-3.5 text-[#C88E53]" />
@@ -682,7 +1044,6 @@ export default function App() {
       {/* MAIN CONTENT AREA */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-5">
 
-        {}
         {activeTab === 'catalog' && (
           <div className="relative rounded-2xl overflow-hidden bg-gradient-to-r from-[#5C2C1D] via-[#4A2318] to-[#36180E] text-white p-5 sm:p-8 mb-6 shadow-md border border-[#703D2A]">
             <div className="relative z-10 max-w-xl">
@@ -708,7 +1069,6 @@ export default function App() {
           </div>
         )}
 
-        {}
         {activeTab === 'catalog' && (
           <div>
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-6">
@@ -751,7 +1111,6 @@ export default function App() {
               </div>
             </div>
 
-            {}
             {isLoadingProducts ? (
               <div className="text-center py-16">
                 <RefreshCw className="w-8 h-8 mx-auto text-[#C88E53] animate-spin mb-3" />
@@ -785,6 +1144,15 @@ export default function App() {
                         >
                           <Heart className={`w-4 h-4 ${isFav ? 'fill-rose-500' : ''}`} />
                         </button>
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleDeleteProduct(product.id)}
+                            title="Удалить товар с витрины"
+                            className="absolute top-2.5 left-11 p-1.5 bg-rose-600 text-white rounded-full hover:bg-rose-700 shadow transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <div className="absolute top-2.5 right-2.5 bg-white/90 backdrop-blur-md px-2 py-0.5 rounded-full text-[11px] font-bold text-[#5C2C1D] flex items-center space-x-1 border border-[#E5D7C8]">
                           <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
                           <span>{product.rating || 5.0}</span>
@@ -828,7 +1196,6 @@ export default function App() {
           </div>
         )}
 
-        {}
         {activeTab === 'branches' && (
           <div className="space-y-6">
             <div className="bg-white p-5 rounded-2xl border border-[#E5D7C8] shadow-sm">
@@ -864,7 +1231,6 @@ export default function App() {
           </div>
         )}
 
-        {}
         {activeTab === 'about' && (
           <div className="max-w-4xl mx-auto space-y-6">
             <div className="bg-white p-6 rounded-2xl border border-[#E5D7C8] shadow-sm">
@@ -897,7 +1263,7 @@ export default function App() {
         )}
       </main>
 
-      {}
+      {/* CART DRAWER */}
       {isCartOpen && (
         <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-sm flex justify-end">
           <div className="w-full max-w-sm bg-white h-full shadow-xl flex flex-col justify-between p-5 overflow-y-auto">
@@ -959,6 +1325,8 @@ export default function App() {
                   onClick={() => {
                     if (!user.isLoggedIn) {
                       setIsCartOpen(false);
+                      setAuthMode('login');
+                      setAuthError('');
                       setIsAuthModalOpen(true);
                     } else {
                       setIsCartOpen(false);
@@ -975,7 +1343,7 @@ export default function App() {
         </div>
       )}
 
-      {}
+      {/* CHECKOUT MODAL */}
       {isCheckoutOpen && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white rounded-2xl max-w-xl w-full p-4 sm:p-5 shadow-2xl relative border border-[#E5D7C8] my-4 sm:my-8 max-h-[90vh] overflow-y-auto">
@@ -1027,6 +1395,32 @@ export default function App() {
                     className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
                   />
                 </div>
+              </div>
+
+              {/* Привязка Telegram Chat ID для уведомлений */}
+              <div className="bg-[#FAF5EF] p-2.5 rounded-xl border border-[#E5D7C8]">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[10px] font-bold text-[#5C2C1D] flex items-center space-x-1">
+                    <Send className="w-3 h-3 text-[#C88E53]" />
+                    <span>Telegram ID для уведомлений о статусе (необязательно)</span>
+                  </label>
+                  <a
+                    href={`https://t.me/${TELEGRAM_BOT_USERNAME}?start=order`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[10px] font-bold text-[#C88E53] hover:underline flex items-center space-x-0.5 shrink-0"
+                  >
+                    <span>Узнать код в боте</span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Нажмите «Узнать код в боте» ➔ /start ➔ вставьте цифры"
+                  value={orderForm.telegramChatId}
+                  onChange={e => setOrderForm(prev => ({ ...prev, telegramChatId: e.target.value }))}
+                  className="w-full p-1.5 rounded-lg border border-[#E5D7C8] bg-white text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1096,7 +1490,7 @@ export default function App() {
         </div>
       )}
 
-      {}
+      {/* ORDER SUCCESS MODAL */}
       {orderSuccess && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-5 text-center shadow-2xl relative border border-[#E5D7C8]">
@@ -1104,7 +1498,7 @@ export default function App() {
               <CheckCircle2 className="w-7 h-7" />
             </div>
             <h3 className="text-base font-bold font-serif text-[#5C2C1D]">Заказ №{orderSuccess.orderId} Принят!</h3>
-            <p className="text-xs text-slate-500 mt-1">Спасибо, {orderSuccess.customerName}! Мы уже начали готовить ваш заказ.</p>
+            <p className="text-xs text-slate-500 mt-1">Спасибо, {orderSuccess.customerName}! Следите за статусом в истории заказов.</p>
 
             <div className="bg-[#FAF5EF] p-3 rounded-xl border border-[#E5D7C8] text-left my-4 text-xs space-y-1.5">
               <div className="flex justify-between">
@@ -1139,7 +1533,7 @@ export default function App() {
         </div>
       )}
 
-      {}
+      {/* ORDER HISTORY DRAWER */}
       {isHistoryOpen && (
         <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-sm flex justify-end">
           <div className="w-full max-w-md bg-white h-full shadow-2xl flex flex-col justify-between p-5 overflow-y-auto border-l border-[#E5D7C8]">
@@ -1149,30 +1543,68 @@ export default function App() {
                   <History className="w-5 h-5 text-[#C88E53]" />
                   <h2 className="text-base font-bold font-serif text-[#5C2C1D]">История Ваших Заказов</h2>
                 </div>
-                <button onClick={() => setIsHistoryOpen(false)} className="text-slate-400 hover:text-slate-600 p-1">
-                  <X className="w-5 h-5" />
-                </button>
+                <div className="flex items-center space-x-1.5">
+                  {visibleOrderHistory.length > 0 && !confirmClearHistory && (
+                    <button
+                      onClick={() => setConfirmClearHistory(true)}
+                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-bold flex items-center space-x-1 transition border border-rose-200"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Очистить</span>
+                    </button>
+                  )}
+                  <button onClick={() => setIsHistoryOpen(false)} className="text-slate-400 hover:text-slate-600 p-1">
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
-              {orderHistory.length === 0 ? (
+              {/* Подтверждение очистки истории */}
+              {confirmClearHistory && (
+                <div className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-rose-800">Очистить всю историю заказов?</span>
+                  <div className="flex items-center space-x-1.5 shrink-0">
+                    <button
+                      onClick={handleClearOrderHistory}
+                      className="px-2.5 py-1 bg-rose-600 text-white text-[11px] font-bold rounded-lg hover:bg-rose-700"
+                    >
+                      Да, удалить
+                    </button>
+                    <button
+                      onClick={() => setConfirmClearHistory(false)}
+                      className="px-2.5 py-1 bg-white text-slate-600 text-[11px] font-bold rounded-lg border border-slate-200"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {visibleOrderHistory.length === 0 ? (
                 <div className="text-center py-16">
                   <History className="w-12 h-12 mx-auto text-[#C88E53]/30 mb-2" />
-                  <p className="text-sm font-bold text-[#5C2C1D]">У вас пока нет заказов</p>
+                  <p className="text-sm font-bold text-[#5C2C1D]">История заказов пуста</p>
                   <p className="text-xs text-slate-400 mt-1">Выберите вкусные торты на витрине!</p>
                 </div>
               ) : (
                 <div className="space-y-4 mt-4">
-                  {orderHistory.map(ord => (
-                    <div key={ord.id} className="bg-[#FAF5EF] p-4 rounded-xl border border-[#E5D7C8] shadow-sm">
-                      <div className="flex items-center justify-between border-b border-[#E5D7C8]/60 pb-2 mb-2">
+                  {visibleOrderHistory.map(ord => (
+                    <div key={`${ord.id}-${ord.date}`} className="bg-[#FAF5EF] p-4 rounded-xl border border-[#E5D7C8] shadow-sm">
+                      <div className="flex items-center justify-between border-b border-[#E5D7C8]/60 pb-2 mb-2 gap-2">
                         <div>
                           <span className="text-xs font-bold text-[#5C2C1D]">Заказ №{ord.id}</span>
                           <span className="block text-[10px] text-slate-400">{ord.date}</span>
                         </div>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${getStatusBadgeStyle(ord.statusCode)}`}>
                           {ord.status || 'Готовится'}
                         </span>
                       </div>
+
+                      {ord.cancelReason && (
+                        <div className="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px]">
+                          <strong>Причина отклонения:</strong> {ord.cancelReason}
+                        </div>
+                      )}
 
                       <div className="space-y-1 my-2">
                         {ord.items.map((it, idx) => (
@@ -1207,61 +1639,275 @@ export default function App() {
         </div>
       )}
 
-      {}
+      {/* AUTH / REGISTRATION MODAL */}
       {isAuthModalOpen && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-xs w-full p-4 shadow-2xl relative border border-[#E5D7C8]">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl relative border border-[#E5D7C8]">
             <div className="flex justify-between items-center mb-3">
-              <div>
-                <h3 className="text-xs font-bold font-serif text-[#5C2C1D]">Вход в Аккаунт</h3>
-                <p className="text-[10px] text-slate-400">Введите ваше имя для оформления</p>
+              <div className="flex items-center space-x-2">
+                <SladkiyMirLogo className="w-7 h-7" />
+                <div>
+                  <h3 className="text-sm font-bold font-serif text-[#5C2C1D]">Личный Кабинет</h3>
+                  <p className="text-[10px] text-slate-400">Войдите или создайте новую учётную запись</p>
+                </div>
               </div>
               <button onClick={() => setIsAuthModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form 
-              onSubmit={(e) => {
-                e.preventDefault();
-                setUser({ isLoggedIn: true, name: authForm.name || 'Клиент', phone: authForm.phone, telegram: authForm.telegram });
-                setIsAuthModalOpen(false);
-              }} 
-              className="space-y-2.5"
-            >
+            {/* Переключатель Вход / Регистрация */}
+            <div className="grid grid-cols-2 gap-1 bg-[#F5EBE1] p-1 rounded-xl border border-[#E5D7C8] mb-4">
+              <button
+                type="button"
+                onClick={() => { setAuthMode('login'); setAuthError(''); }}
+                className={`py-1.5 rounded-lg text-xs font-bold flex items-center justify-center space-x-1 transition ${
+                  authMode === 'login' ? 'bg-[#5C2C1D] text-white shadow-sm' : 'text-[#5C2C1D]'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Войти</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setAuthMode('register'); setAuthError(''); }}
+                className={`py-1.5 rounded-lg text-xs font-bold flex items-center justify-center space-x-1 transition ${
+                  authMode === 'register' ? 'bg-[#5C2C1D] text-white shadow-sm' : 'text-[#5C2C1D]'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Создать аккаунт</span>
+              </button>
+            </div>
+
+            {authError && (
+              <div className="mb-3 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start space-x-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            {authMode === 'login' ? (
+              <form onSubmit={handleLoginSubmit} className="space-y-3">
+                <div>
+                  <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Номер телефона</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="+998901234567"
+                    value={loginForm.phone}
+                    onChange={e => setLoginForm(prev => ({ ...prev, phone: e.target.value }))}
+                    className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Пароль</label>
+                  <input
+                    type="password"
+                    required
+                    placeholder="Введите ваш пароль"
+                    value={loginForm.password}
+                    onChange={e => setLoginForm(prev => ({ ...prev, password: e.target.value }))}
+                    className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-2.5 bg-[#5C2C1D] hover:bg-[#4A2318] text-white font-bold text-xs rounded-xl shadow transition"
+                >
+                  Войти в аккаунт
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleRegisterSubmit} className="space-y-2.5">
+                <div>
+                  <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Ваше Имя</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Азиз"
+                    value={registerForm.name}
+                    onChange={e => setRegisterForm(prev => ({ ...prev, name: e.target.value }))}
+                    className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Номер телефона</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="+998901234567"
+                    value={registerForm.phone}
+                    onChange={e => setRegisterForm(prev => ({ ...prev, phone: e.target.value }))}
+                    className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Telegram (@username)</label>
+                  <input
+                    type="text"
+                    placeholder="@username"
+                    value={registerForm.telegram}
+                    onChange={e => setRegisterForm(prev => ({ ...prev, telegram: e.target.value }))}
+                    className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Пароль</label>
+                    <input
+                      type="password"
+                      required
+                      placeholder="Мин. 4 символа"
+                      value={registerForm.password}
+                      onChange={e => setRegisterForm(prev => ({ ...prev, password: e.target.value }))}
+                      className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Повтор пароля</label>
+                    <input
+                      type="password"
+                      required
+                      placeholder="Повторите"
+                      value={registerForm.confirmPassword}
+                      onChange={e => setRegisterForm(prev => ({ ...prev, confirmPassword: e.target.value }))}
+                      className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-2.5 bg-[#5C2C1D] hover:bg-[#4A2318] text-white font-bold text-xs rounded-xl shadow transition mt-1"
+                >
+                  Создать учётную запись
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ADD PRODUCT MODAL (ДЛЯ АДМИНА) */}
+      {isAddProductOpen && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl relative border border-[#E5D7C8]">
+            <div className="flex justify-between items-center mb-3 pb-2 border-b border-[#E5D7C8]">
               <div>
-                <label className="block text-[9px] font-bold text-[#5C2C1D] mb-0.5">Ваше Имя</label>
+                <h3 className="text-sm font-bold font-serif text-[#5C2C1D]">Добавить Новый Десерт</h3>
+                <p className="text-[10px] text-slate-400">Товар сразу появится на витрине в базе данных</p>
+              </div>
+              <button onClick={() => setIsAddProductOpen(false)} className="text-slate-400 hover:text-slate-600 p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {errorMessage && (
+              <div className="mb-3 p-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                {errorMessage}
+              </div>
+            )}
+
+            <form onSubmit={handleCreateProduct} className="space-y-3">
+              <div>
+                <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Название десерта</label>
                 <input
                   type="text"
                   required
-                  placeholder="Азиз"
-                  value={authForm.name}
-                  onChange={e => setAuthForm(prev => ({ ...prev, name: e.target.value }))}
-                  className="w-full p-1.5 rounded-lg border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  placeholder="Например: Торт Красный Бархат"
+                  value={newProductForm.name}
+                  onChange={e => setNewProductForm(prev => ({ ...prev, name: e.target.value }))}
+                  className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
                 />
               </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Категория</label>
+                  <select
+                    value={newProductForm.category_slug}
+                    onChange={e => setNewProductForm(prev => ({ ...prev, category_slug: e.target.value }))}
+                    className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs bg-white focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  >
+                    {categories.map(cat => (
+                      <option key={cat.slug || cat.id} value={cat.slug || cat.id}>
+                        {cat.label || cat.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Цена (сум)</label>
+                  <input
+                    type="number"
+                    required
+                    placeholder="210000"
+                    value={newProductForm.price}
+                    onChange={e => setNewProductForm(prev => ({ ...prev, price: e.target.value }))}
+                    className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  />
+                </div>
+              </div>
+
               <div>
-                <label className="block text-[9px] font-bold text-[#5C2C1D] mb-0.5">Телефон</label>
+                <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Вес или порция</label>
                 <input
                   type="text"
-                  required
-                  value={authForm.phone}
-                  onChange={e => setAuthForm(prev => ({ ...prev, phone: e.target.value }))}
-                  className="w-full p-1.5 rounded-lg border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                  placeholder="1.5 кг"
+                  value={newProductForm.weight}
+                  onChange={e => setNewProductForm(prev => ({ ...prev, weight: e.target.value }))}
+                  className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
                 />
               </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Фотография десерта</label>
+                <label className="flex items-center justify-center space-x-2 p-2.5 rounded-xl border border-dashed border-[#C88E53] bg-[#FAF5EF] cursor-pointer hover:bg-[#F5EBE1] transition text-xs text-[#5C2C1D]">
+                  <ImagePlus className="w-4 h-4 text-[#C88E53]" />
+                  <span className="truncate">
+                    {newProductForm.imageFile ? newProductForm.imageFile.name : 'Выбрать фото с телефона или ПК'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    required
+                    onChange={e => setNewProductForm(prev => ({ ...prev, imageFile: e.target.files?.[0] || null }))}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-[#5C2C1D] mb-1">Описание состава</label>
+                <textarea
+                  rows="2"
+                  placeholder="Нежные коржи со сливочным кремом..."
+                  value={newProductForm.description}
+                  onChange={e => setNewProductForm(prev => ({ ...prev, description: e.target.value }))}
+                  className="w-full p-2 rounded-xl border border-[#E5D7C8] text-xs focus:ring-1 focus:ring-[#C88E53] focus:outline-none"
+                />
+              </div>
+
               <button
                 type="submit"
-                className="w-full py-2 bg-[#5C2C1D] hover:bg-[#4A2318] text-white font-bold text-xs rounded-lg shadow transition"
+                disabled={isSavingProduct}
+                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow transition flex items-center justify-center space-x-2"
               >
-                Войти
+                {isSavingProduct ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Сохранение на сервер...</span>
+                  </>
+                ) : (
+                  <span>Опубликовать на витрине</span>
+                )}
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {}
+      {/* FOOTER */}
       <footer className="bg-white border-t border-[#E5D7C8] mt-auto py-5">
         <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-[#5C2C1D] text-xs">
           <div className="flex items-center space-x-2">
@@ -1277,3 +1923,14 @@ export default function App() {
     </div>
   );
 }
+
+
+
+
+
+
+
+
+
+
+
